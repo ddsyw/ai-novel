@@ -5,7 +5,7 @@ const chineseFallback: Record<string, string> = {
   命: 'ming'
 };
 
-export function makeId(prefix: string, seed = crypto.randomUUID()): string {
+export function makeId(prefix: string, seed: string = crypto.randomUUID()): string {
   return `${prefix}_${seed.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`;
 }
 

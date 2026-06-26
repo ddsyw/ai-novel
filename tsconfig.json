@@ -11,6 +11,7 @@
     "jsx": "react-jsx",
     "types": ["node", "vitest/globals"],
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "ignoreDeprecations": "6.0",
     "baseUrl": "."
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx", "scripts/**/*.ts", "*.ts"]
