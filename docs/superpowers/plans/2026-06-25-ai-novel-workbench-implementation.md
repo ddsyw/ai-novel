@@ -2677,7 +2677,7 @@ const projectPayload = {
 };
 
 describe('runtime API', () => {
-  it('creates, generates, reads, and exports a project', async () => {
+  it('creates, starts generation, polls status, reads, and exports a project', async () => {
     const root = mkdtempSync(join(tmpdir(), 'novel-runtime-'));
     const runtime = createInMemoryWorkbenchRuntime({ projectRoot: root });
     const app = buildServer({ runtime });
@@ -2695,7 +2695,18 @@ describe('runtime API', () => {
       url: `/api/projects/${project.id}/tasks/generate`
     });
     expect(generateResponse.statusCode).toBe(202);
-    expect(generateResponse.json().state).toBe('succeeded');
+    const started = generateResponse.json() as { taskId: string; state: string };
+    expect(['queued', 'running']).toContain(started.state);
+
+    let task: { state: string } = started;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const taskResponse = await app.inject({ method: 'GET', url: `/api/tasks/${started.taskId}` });
+      expect(taskResponse.statusCode).toBe(200);
+      task = taskResponse.json() as { state: string };
+      if (['succeeded', 'paused', 'failed', 'cancelled'].includes(task.state)) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(task.state).toBe('succeeded');
 
     const chapterResponse = await app.inject({
       method: 'GET',
@@ -2786,10 +2797,10 @@ interface RuntimeConfig {
   databasePath?: string;
 }
 
-export interface GenerateResult {
+export interface GenerateStartResult {
   taskId: string;
   state: string;
-  createdArtifacts: string[];
+  currentStep: string;
   latestError: string | null;
 }
 
@@ -2807,7 +2818,7 @@ export interface TaskStatus {
 export interface WorkbenchRuntime {
   createProject(config: ProjectConfig): Project;
   listProjects(): Project[];
-  generateProject(projectId: string): Promise<GenerateResult>;
+  startGeneration(projectId: string): GenerateStartResult;
   getTask(taskId: string): TaskStatus | undefined;
   readArtifact(projectId: string, artifactKey: string): string;
   exportProject(projectId: string): { outputPath: string };
@@ -2884,7 +2895,7 @@ function createRuntime(config: Required<RuntimeConfig>): WorkbenchRuntime {
     return project;
   }
 
-  async function generateProject(projectId: string): Promise<GenerateResult> {
+  function startGeneration(projectId: string): GenerateStartResult {
     const project = projects.get(projectId);
     if (!project) throw new Error('Project not found');
     if (repairMode) throw new Error('Workbench is in read-only repair mode; resolve orphans first');
@@ -2895,25 +2906,33 @@ function createRuntime(config: Required<RuntimeConfig>): WorkbenchRuntime {
       'INSERT INTO tasks (id, project_id, state, current_step, latest_error, retry_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(taskId, projectId, 'queued', 'story-bible', null, 0, ts, ts);
 
-    const adapters: Record<string, ModelAdapter> = { mock: createMockAdapter() };
-    if (project.config.modelProvider === 'openai') {
-      const apiKey = process.env.AI_NOVEL_OPENAI_API_KEY;
-      if (!apiKey) throw new Error('AI_NOVEL_OPENAI_API_KEY is required for openai provider');
-      Object.assign(adapters, {
-        openai: createOpenAICompatibleAdapter({
-          baseUrl: process.env.AI_NOVEL_OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
-          apiKey
-        })
+    void Promise.resolve().then(async () => {
+      const adapters: Record<string, ModelAdapter> = { mock: createMockAdapter() };
+      if (project.config.modelProvider === 'openai') {
+        const apiKey = process.env.AI_NOVEL_OPENAI_API_KEY;
+        if (!apiKey) throw new Error('AI_NOVEL_OPENAI_API_KEY is required for openai provider');
+        Object.assign(adapters, {
+          openai: createOpenAICompatibleAdapter({
+            baseUrl: process.env.AI_NOVEL_OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
+            apiKey
+          })
+        });
+      }
+      const gateway = createModelGateway({
+        adapters,
+        budget: project.config.budgets,
+        logger: createSqliteModelCallLogger(db),
+        prices
       });
-    }
-    const gateway = createModelGateway({
-      adapters,
-      budget: project.config.budgets,
-      logger: createSqliteModelCallLogger(db),
-      prices
+      await runProjectPipeline({ db, store, gateway, project, taskId });
+    }).catch((error) => {
+      const message = error instanceof Error ? error.message : 'Unknown generation error';
+      db.prepare(
+        "UPDATE tasks SET state = 'failed', latest_error = ?, updated_at = ? WHERE id = ?"
+      ).run(message, new Date().toISOString(), taskId);
     });
-    const result = await runProjectPipeline({ db, store, gateway, project, taskId });
-    return { taskId, ...result };
+
+    return { taskId, state: 'queued', currentStep: 'story-bible', latestError: null };
   }
 
   function readArtifact(projectId: string, artifactKey: string): string {
@@ -2993,7 +3012,7 @@ function createRuntime(config: Required<RuntimeConfig>): WorkbenchRuntime {
   return {
     createProject,
     listProjects: () => Array.from(projects.values()),
-    generateProject,
+    startGeneration,
     getTask,
     readArtifact,
     exportProject,
@@ -3038,7 +3057,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   app.post('/api/projects/:projectId/tasks/generate', async (request, reply) => {
     const { projectId } = request.params as { projectId: string };
     try {
-      const result = await deps.runtime.generateProject(projectId);
+      const result = deps.runtime.startGeneration(projectId);
       return reply.code(202).send(result);
     } catch (error) {
       return reply.code(404).send({ error: error instanceof Error ? error.message : 'Unknown error' });
@@ -3212,13 +3231,32 @@ export async function createProject(config: ProjectConfig): Promise<ProjectSumma
   return response.json();
 }
 
-export async function generateProject(projectId: string): Promise<{
+export interface GenerationStart {
   taskId: string;
   state: string;
-  createdArtifacts: string[];
+  currentStep: string;
   latestError: string | null;
-}> {
+}
+
+export interface TaskStatus {
+  id: string;
+  projectId: string;
+  state: string;
+  currentStep: string;
+  latestError: string | null;
+  retryCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function startGeneration(projectId: string): Promise<GenerationStart> {
   const response = await fetch(`/api/projects/${projectId}/tasks/generate`, { method: 'POST' });
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+export async function getTask(taskId: string): Promise<TaskStatus> {
+  const response = await fetch(`/api/tasks/${taskId}`);
   if (!response.ok) throw new Error(await response.text());
   return response.json();
 }
@@ -3355,7 +3393,7 @@ Replace `src/ui/App.tsx` with:
 
 ```tsx
 import { useState } from 'react';
-import { exportMarkdown, generateProject, readArtifact, type ProjectSummary } from './api/client';
+import { exportMarkdown, getTask, readArtifact, startGeneration, type ProjectSummary, type TaskStatus as TaskStatusData } from './api/client';
 import { ArtifactEditor } from './components/ArtifactEditor';
 import { ExportPanel } from './components/ExportPanel';
 import { ProjectForm } from './components/ProjectForm';
@@ -3371,8 +3409,19 @@ export function App() {
   async function handleGenerate() {
     if (!project) return;
     setStatus('生成中');
-    const result = await generateProject(project.id);
-    setStatus(result.state === 'succeeded' ? '生成完成' : result.state);
+    const started = await startGeneration(project.id);
+    let task: TaskStatusData | null = null;
+    for (let attempt = 0; attempt < 600; attempt += 1) {
+      task = await getTask(started.taskId);
+      setStatus(`生成中：${task.currentStep}`);
+      if (['succeeded', 'paused', 'failed', 'cancelled'].includes(task.state)) break;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    const finalState = task?.state ?? started.state;
+    const finalStep = task?.currentStep ?? started.currentStep;
+    const finalError = task?.latestError ?? started.latestError;
+    setStatus(finalState === 'succeeded' ? '生成完成' : `${finalState}: ${finalError ?? finalStep}`);
+    if (finalState !== 'succeeded') return;
     setArtifactContent(await readArtifact(project.id, 'chapter-003'));
   }
 
@@ -3633,7 +3682,7 @@ npm run build                 # type-check + build the UI into dist/
 npm start                     # Fastify serves the API and dist/ on 127.0.0.1:5174
 ```
 
-Open `http://127.0.0.1:5174`. In v1 a generation runs **synchronously inside the request** — the pipeline call returns only after the whole first-three-chapters flow finishes. With a real model that can take minutes; background queues + polling are post-MVP.
+Open `http://127.0.0.1:5174`. In v1 a generation request creates a local task and returns a `taskId` immediately. The backend continues the pipeline in the local process, and the UI polls the task endpoint until it reaches `succeeded`, `paused`, `failed`, or `cancelled`.
 
 ## Verification
 
@@ -3664,10 +3713,12 @@ Create `docs/acceptance.md`:
 - [ ] Transient model errors (rate limit, timeout, 5xx) are retried with exponential backoff up to `maxRetriesPerStep`.
 - [ ] When `AI_NOVEL_MODEL_PRICES` is set, cost is estimated per call and the cost budget can block further calls.
 - [ ] Each generation creates a task row; state transitions (`queued`→`running`→`succeeded`/`paused`/`failed`) are persisted in SQLite.
+- [ ] Starting generation returns a `taskId` immediately; the UI polls task status instead of waiting on one long request.
 - [ ] A paused or failed task resumes from the last accepted artifact instead of restarting from the Story Bible.
 - [ ] On startup, orphan files trigger read-only repair mode; `POST /api/projects/:id/repair` removes them and clears the mode.
 - [ ] Model calls are logged with prompt template version, input artifact versions, params, usage, duration, and error type.
 - [ ] Review gates produce `blocking`, `warning`, and `info` issues.
+- [ ] In auto mode, chapters that pass blocking review are automatically accepted; in pause-edit mode, chapters are accepted only after user confirmation.
 - [ ] Memory Ledger only updates from accepted chapter versions.
 - [ ] UI E2E creates a project, triggers generation, previews chapter 3, and exports Markdown.
 - [ ] `npm run verify` passes.
