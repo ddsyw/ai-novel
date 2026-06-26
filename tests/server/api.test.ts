@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { buildServer } from '../../src/server/api/server';
+import { createInMemoryWorkbenchRuntime } from '../../src/server/runtime/workbenchRuntime';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+function buildTestServer() {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'novel-api-'));
+  return buildServer({ runtime: createInMemoryWorkbenchRuntime({ projectRoot }) });
+}
 
 describe('local API', () => {
   it('reports health', async () => {
-    const app = buildServer();
+    const app = buildTestServer();
     const response = await app.inject({ method: 'GET', url: '/health' });
     expect(response.statusCode).toBe(200);
     expect(response.json().ok).toBe(true);
   });
 
   it('creates a project', async () => {
-    const app = buildServer();
+    const app = buildTestServer();
     const response = await app.inject({
       method: 'POST',
       url: '/api/projects',
@@ -41,7 +50,7 @@ describe('local API', () => {
   });
 
   it('allows only the configured local workbench origin', async () => {
-    const app = buildServer();
+    const app = buildTestServer();
     const allowed = await app.inject({
       method: 'OPTIONS',
       url: '/api/projects',
