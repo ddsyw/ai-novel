@@ -1,8 +1,12 @@
-export function ArtifactEditor() {
+interface ArtifactEditorProps {
+  content: string;
+}
+
+export function ArtifactEditor({ content }: ArtifactEditorProps) {
   return (
     <section className="panel editor">
       <h2>产物编辑</h2>
-      <textarea aria-label="产物内容" defaultValue="Story Bible、Outline 和章节正文会显示在这里。" />
+      <textarea aria-label="产物内容" readOnly value={content} />
     </section>
   );
 }
