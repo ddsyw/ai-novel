@@ -1,25 +1,25 @@
 # MVP Acceptance
 
-- [ ] Local server binds to `127.0.0.1`.
-- [ ] CORS allows only the configured local workbench origin.
-- [ ] A project can be created with title, premise, genre, taboo items, model provider, and budgets.
-- [ ] Default runtime persists projects in SQLite across process restarts; in-memory runtime is used only when injected by tests.
-- [ ] Story Bible, outline, Memory Ledger, and three chapters can be generated with the mock model.
-- [ ] Accepted versions are written to fixed files.
-- [ ] Historical versions are stored under `versions/`.
-- [ ] Failed artifact writes mark the version `failed` and do not update `accepted_versions`.
-- [ ] Default Markdown export excludes historical drafts.
-- [ ] Budget exhaustion pauses generation before another model call.
-- [ ] Transient model errors (rate limit, timeout, 5xx) are retried with exponential backoff up to `maxRetriesPerStep`.
-- [ ] When `AI_NOVEL_MODEL_PRICES` is set, cost is estimated per call and the cost budget can block further calls.
-- [ ] Each generation creates a task row; state transitions (`queued` -> `running` -> `succeeded`/`paused`/`failed`) are persisted in SQLite.
-- [ ] Starting generation returns a `taskId` immediately; the UI polls task status instead of waiting on one long request.
-- [ ] A paused or failed task resumes from the last accepted artifact instead of restarting from the Story Bible.
-- [ ] On startup, orphan files trigger read-only repair mode; `POST /api/projects/:id/repair` removes them and clears the mode.
-- [ ] Model calls are logged with prompt template version, input artifact versions, params, usage, duration, and error type.
-- [ ] Review gates produce `blocking`, `warning`, and `info` issues.
-- [ ] In auto mode, chapters that pass blocking review are automatically accepted; in pause-edit mode, chapters are accepted only after user confirmation.
-- [ ] Memory Ledger only updates from accepted chapter versions.
-- [ ] UI E2E creates a project, triggers generation, previews chapter 3, and exports Markdown.
-- [ ] `npm run verify` passes.
-- [ ] A real model smoke run completes the first-three-chapters pipeline, writes review files, records model calls, and produces an export folder when credentials are available.
+- [x] Local server binds to `127.0.0.1`.
+- [x] CORS allows only the configured local workbench origin.
+- [x] A project can be created with title, premise, genre, taboo items, model provider, and budgets.
+- [x] Default runtime persists projects in SQLite across process restarts; in-memory runtime is used only when injected by tests.
+- [x] Story Bible, outline, Memory Ledger, and three chapters can be generated with the mock model.
+- [x] Accepted versions are written to fixed files.
+- [x] Historical versions are stored under `versions/`.
+- [x] Failed artifact writes mark the version `failed` and do not update `accepted_versions`.
+- [x] Default Markdown export excludes historical drafts.
+- [x] Budget exhaustion pauses generation before another model call.
+- [x] Transient model errors (rate limit, timeout, 5xx) are retried with exponential backoff up to `maxRetriesPerStep`.
+- [x] When `AI_NOVEL_MODEL_PRICES` is set, cost is estimated per call and the cost budget can block further calls.
+- [x] Each generation creates a task row; state transitions (`queued` -> `running` -> `succeeded`/`paused`/`failed`) are persisted in SQLite.
+- [x] Starting generation returns a `taskId` immediately; the UI polls task status instead of waiting on one long request.
+- [x] A paused or failed task resumes from the last accepted artifact instead of restarting from the Story Bible.
+- [x] On startup, orphan files trigger read-only repair mode; `POST /api/projects/:id/repair` removes them and clears the mode.
+- [x] Model calls are logged with prompt template version, input artifact versions, params, usage, duration, and error type.
+- [x] Review gates produce `blocking`, `warning`, and `info` issues.
+- [x] In auto mode, chapters that pass blocking review are automatically accepted; in pause-edit mode, chapters are accepted only after user confirmation.
+- [x] Memory Ledger only updates from accepted chapter versions.
+- [x] UI E2E creates a project, triggers generation, previews chapter 3, and exports Markdown.
+- [x] `npm run verify` passes.
+- [ ] With `RUN_REAL_MODEL_SMOKE=1` and model credentials, a real model smoke run completes the first-three-chapters pipeline, writes review files, records model calls, and produces an export folder.

@@ -46,3 +46,10 @@ textarea {
   width: 100%;
   min-height: 360px;
 }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}

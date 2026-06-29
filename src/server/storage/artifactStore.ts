@@ -24,6 +24,19 @@ interface WriteArtifactInput {
   accept: boolean;
 }
 
+interface ReadyVersionRow {
+  id: string;
+  project_id: string;
+  artifact_type: ArtifactType;
+  artifact_key: string;
+  version_number: number;
+  state: 'ready';
+  source: 'ai' | 'user' | 'system';
+  parent_version_id: string | null;
+  file_path: string;
+  created_at: string;
+}
+
 function acceptedPath(artifactType: ArtifactType, artifactKey: string): string {
   if (artifactType === 'review') return `review/${artifactKey}.md`;
   if (artifactType === 'chapter') return `chapters/${artifactKey}.md`;
@@ -114,6 +127,48 @@ export function createArtifactStore({ db, projectRoot, writeFile = writeFileSync
     return readFileSync(policy.resolveInsideRoot(`${projectSlug}/${relativePath}`), 'utf8');
   }
 
+  function readProjectFile(relativePath: string): string {
+    return readFileSync(policy.resolveInsideRoot(relativePath), 'utf8');
+  }
+
+  function latestReadyVersion(projectId: string, artifactKey: string): VersionRecord | null {
+    const row = db
+      .prepare(
+        `SELECT * FROM versions
+         WHERE project_id = ? AND artifact_key = ? AND state = 'ready'
+         ORDER BY version_number DESC
+         LIMIT 1`
+      )
+      .get(projectId, artifactKey) as ReadyVersionRow | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      artifactType: row.artifact_type,
+      artifactKey: row.artifact_key,
+      versionNumber: row.version_number,
+      state: row.state,
+      source: row.source,
+      parentVersionId: row.parent_version_id,
+      filePath: row.file_path,
+      createdAt: row.created_at
+    };
+  }
+
+  function acceptLatestReady(projectId: string, projectSlug: string, artifactKey: string): VersionRecord {
+    const version = latestReadyVersion(projectId, artifactKey);
+    if (!version) throw new Error(`No ready version found for ${artifactKey}`);
+    const content = readProjectFile(version.filePath);
+    const acceptedRelative = `${projectSlug}/${acceptedPath(version.artifactType, version.artifactKey)}`;
+    writeRawProjectFile(acceptedRelative, content);
+    db.prepare(
+      `INSERT INTO accepted_versions (project_id, artifact_key, version_id)
+       VALUES (?, ?, ?)
+       ON CONFLICT(project_id, artifact_key) DO UPDATE SET version_id = excluded.version_id`
+    ).run(projectId, artifactKey, version.id);
+    return version;
+  }
+
   function reconcileProject(projectSlug: string): { orphanFiles: string[] } {
     const projectDir = policy.resolveInsideRoot(projectSlug);
     if (!existsSync(projectDir)) return { orphanFiles: [] };
@@ -135,5 +190,5 @@ export function createArtifactStore({ db, projectRoot, writeFile = writeFileSync
     return { orphanFiles: files.filter((file) => !isExpected(file)) };
   }
 
-  return { writeArtifact, readAccepted, writeRawProjectFile, reconcileProject };
+  return { writeArtifact, readAccepted, readProjectFile, latestReadyVersion, acceptLatestReady, writeRawProjectFile, reconcileProject };
 }

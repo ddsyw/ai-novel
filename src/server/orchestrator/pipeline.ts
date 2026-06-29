@@ -87,6 +87,12 @@ function hasAccepted(db: AppDatabase, projectId: string, artifactKey: string): b
   );
 }
 
+function hasReadyVersion(db: AppDatabase, projectId: string, artifactKey: string): boolean {
+  return Boolean(
+    db.prepare("SELECT id FROM versions WHERE project_id = ? AND artifact_key = ? AND state = 'ready'").get(projectId, artifactKey)
+  );
+}
+
 function highestAcceptedChapter(db: AppDatabase, projectId: string): number {
   const rows = db.prepare('SELECT artifact_key FROM accepted_versions WHERE project_id = ?').all(projectId) as Array<{ artifact_key: string }>;
   let max = 0;
@@ -104,6 +110,10 @@ function formatReview(report: ReviewReport): string {
   }
   if (report.issues.length === 0) lines.push('- info: no blocking issues');
   return lines.join('\n');
+}
+
+function isBudgetBlock(message: string): boolean {
+  return /blocked by (token|cost) budget/i.test(message);
 }
 
 export async function runProjectPipeline(input: PipelineInput): Promise<PipelineResult> {
@@ -125,6 +135,20 @@ export async function runProjectPipeline(input: PipelineInput): Promise<Pipeline
       updatedAt: now()
     });
   };
+  const cancelledResult = (): PipelineResult | null => {
+    const current = loadTask(input.db, input.taskId);
+    if (current?.state !== 'cancelled') return null;
+    return { state: 'cancelled', createdArtifacts, latestError: current.latestError };
+  };
+  const throwIfCancelled = (): void => {
+    if (cancelledResult()) throw new Error('task_cancelled');
+  };
+  const pauseIfNeedsUserConfirmation = (artifactKey: string, latestError: string): PipelineResult | null => {
+    if (project.config.automationMode !== 'autoWithPauses') return null;
+    if (hasAccepted(input.db, project.id, artifactKey)) return null;
+    setStep(artifactKey, 'paused', latestError);
+    return { state: 'paused', createdArtifacts, latestError };
+  };
 
   let memoryFacts: MemoryFact[] = [];
   if (hasAccepted(input.db, project.id, 'memory-ledger')) {
@@ -137,46 +161,55 @@ export async function runProjectPipeline(input: PipelineInput): Promise<Pipeline
   }
   let memoryVersionId: string | null = null;
 
-  setStep('story-bible', transitionTask(existing?.state ?? 'queued', 'start'));
+    setStep('story-bible', transitionTask(existing?.state ?? 'queued', 'start'));
 
   try {
     if (!hasAccepted(input.db, project.id, 'story-bible')) {
-      const storyBible = await input.gateway.generate({
-        provider: project.config.modelProvider,
-        model: project.config.modelName ?? 'mock-writer',
-        projectId: project.id,
-        taskId: input.taskId,
-        promptTemplateVersion: 'story-bible.v1',
-        inputArtifactVersions: [],
-        messages: [{ role: 'user', content: `Create story bible for ${project.config.premise}` }],
-        params: { temperature: 0.3, maxTokens: 2000 }
-      });
-      input.store.writeArtifact({
-        projectId: project.id,
-        projectSlug: project.slug,
-        artifactType: 'storyBible',
-        artifactKey: 'story-bible',
-        content: JSON.stringify({ text: storyBible.text }, null, 2),
-        source: 'ai',
-        parentVersionId: null,
-        accept: true
-      });
-      createdArtifacts.push('story-bible');
+      if (!hasReadyVersion(input.db, project.id, 'story-bible')) {
+        const storyBible = await input.gateway.generate({
+          provider: project.config.modelProvider,
+          model: project.config.modelName ?? 'mock-writer',
+          projectId: project.id,
+          taskId: input.taskId,
+          promptTemplateVersion: 'story-bible.v1',
+          inputArtifactVersions: [],
+          messages: [{ role: 'user', content: `Create story bible for ${project.config.premise}` }],
+          params: { temperature: 0.3, maxTokens: 2000 }
+        });
+        throwIfCancelled();
+        input.store.writeArtifact({
+          projectId: project.id,
+          projectSlug: project.slug,
+          artifactType: 'storyBible',
+          artifactKey: 'story-bible',
+          content: JSON.stringify({ text: storyBible.text }, null, 2),
+          source: 'ai',
+          parentVersionId: null,
+          accept: project.config.automationMode === 'auto'
+        });
+        createdArtifacts.push('story-bible');
+      }
+      const pause = pauseIfNeedsUserConfirmation('story-bible', 'Story Bible requires user confirmation');
+      if (pause) return pause;
     }
 
     setStep('outline', 'running');
     if (!hasAccepted(input.db, project.id, 'outline')) {
-      input.store.writeArtifact({
-        projectId: project.id,
-        projectSlug: project.slug,
-        artifactType: 'outline',
-        artifactKey: 'outline',
-        content: `# ${project.config.title}\n\n前三章小纲围绕：${project.config.premise}`,
-        source: 'ai',
-        parentVersionId: null,
-        accept: true
-      });
-      createdArtifacts.push('outline');
+      if (!hasReadyVersion(input.db, project.id, 'outline')) {
+        input.store.writeArtifact({
+          projectId: project.id,
+          projectSlug: project.slug,
+          artifactType: 'outline',
+          artifactKey: 'outline',
+          content: `# ${project.config.title}\n\n前三章小纲围绕：${project.config.premise}`,
+          source: 'ai',
+          parentVersionId: null,
+          accept: project.config.automationMode === 'auto'
+        });
+        createdArtifacts.push('outline');
+      }
+      const pause = pauseIfNeedsUserConfirmation('outline', 'Outline requires user confirmation');
+      if (pause) return pause;
     }
 
     setStep('memory-ledger', 'running');
@@ -213,6 +246,8 @@ export async function runProjectPipeline(input: PipelineInput): Promise<Pipeline
         ],
         params: { temperature: 0.45, maxTokens: 5000 }
       });
+      const cancelled = cancelledResult();
+      if (cancelled) return cancelled;
 
       const review = reviewChapterDraft({
         chapterNumber: chapter,
@@ -246,9 +281,12 @@ export async function runProjectPipeline(input: PipelineInput): Promise<Pipeline
         content: chapterDraft.text,
         source: 'ai',
         parentVersionId: null,
-        accept: true
+        accept: project.config.automationMode === 'auto'
       });
       createdArtifacts.push(key);
+
+      const chapterPause = pauseIfNeedsUserConfirmation(key, `Chapter ${chapter} requires user confirmation`);
+      if (chapterPause) return chapterPause;
 
       const merge = mergeAcceptedFacts(memoryFacts, extractFactsFromAcceptedChapter(chapterDraft.text));
       memoryFacts = merge.readyFacts;
@@ -274,7 +312,14 @@ export async function runProjectPipeline(input: PipelineInput): Promise<Pipeline
     return { state: 'succeeded', createdArtifacts, latestError: null };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown_error';
+    if (message === 'task_cancelled') {
+      return { state: 'cancelled', createdArtifacts, latestError: loadTask(input.db, input.taskId)?.latestError ?? null };
+    }
     const failedStep = loadTask(input.db, input.taskId)?.currentStep ?? 'story-bible';
+    if (isBudgetBlock(message)) {
+      setStep(failedStep, 'paused', message);
+      return { state: 'paused', createdArtifacts, latestError: message };
+    }
     setStep(failedStep, transitionTask('running', 'fail'), message);
     return { state: 'failed', createdArtifacts, latestError: message };
   }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { ProjectConfigSchema } from '../../shared/schemas';
 import type { WorkbenchRuntime } from '../runtime/workbenchRuntime';
 
@@ -25,10 +26,78 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   });
 
+  app.post('/api/tasks/:taskId/resume', async (request, reply) => {
+    const { taskId } = request.params as { taskId: string };
+    const body = z.object({ acceptedArtifactKey: z.string().min(1).optional() }).parse(request.body ?? {});
+    try {
+      return reply.send(deps.runtime.resumeTask(taskId, body.acceptedArtifactKey));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      return reply.code(message.includes('Cannot') ? 409 : 404).send({ error: message });
+    }
+  });
+
+  app.post('/api/tasks/:taskId/retry', async (request, reply) => {
+    const { taskId } = request.params as { taskId: string };
+    try {
+      return reply.send(deps.runtime.retryTask(taskId));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      return reply.code(message.includes('Cannot') ? 409 : 404).send({ error: message });
+    }
+  });
+
+  app.post('/api/tasks/:taskId/cancel', async (request, reply) => {
+    const { taskId } = request.params as { taskId: string };
+    try {
+      return reply.send(deps.runtime.cancelTask(taskId));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      return reply.code(message.includes('Cannot') ? 409 : 404).send({ error: message });
+    }
+  });
+
   app.get('/api/projects/:projectId/artifacts/:artifactKey', async (request, reply) => {
     const { projectId, artifactKey } = request.params as { projectId: string; artifactKey: string };
     try {
       return reply.type('text/plain').send(deps.runtime.readArtifact(projectId, artifactKey));
+    } catch (error) {
+      return reply.code(404).send({ error: error instanceof Error ? error.message : 'Unknown error' });
+    }
+  });
+
+  app.put('/api/projects/:projectId/artifacts/:artifactKey', async (request, reply) => {
+    const { projectId, artifactKey } = request.params as { projectId: string; artifactKey: string };
+    const body = z.object({ content: z.string() }).parse(request.body);
+    try {
+      return reply.send(deps.runtime.saveArtifact(projectId, artifactKey, body.content));
+    } catch (error) {
+      return reply.code(404).send({ error: error instanceof Error ? error.message : 'Unknown error' });
+    }
+  });
+
+  app.post('/api/projects/:projectId/artifacts/:artifactKey/accept', async (request, reply) => {
+    const { projectId, artifactKey } = request.params as { projectId: string; artifactKey: string };
+    try {
+      return reply.send(deps.runtime.acceptArtifact(projectId, artifactKey));
+    } catch (error) {
+      return reply.code(404).send({ error: error instanceof Error ? error.message : 'Unknown error' });
+    }
+  });
+
+  app.get('/api/projects/:projectId/reviews/:chapterKey', async (request, reply) => {
+    const { projectId, chapterKey } = request.params as { projectId: string; chapterKey: string };
+    try {
+      return reply.send(deps.runtime.getReview(projectId, chapterKey));
+    } catch (error) {
+      return reply.code(404).send({ error: error instanceof Error ? error.message : 'Unknown error' });
+    }
+  });
+
+  app.post('/api/projects/:projectId/reviews/:chapterKey/rerun', async (request, reply) => {
+    const { projectId, chapterKey } = request.params as { projectId: string; chapterKey: string };
+    try {
+      return reply.send(deps.runtime.rerunReview(projectId, chapterKey));
     } catch (error) {
       return reply.code(404).send({ error: error instanceof Error ? error.message : 'Unknown error' });
     }
